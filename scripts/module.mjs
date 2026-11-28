@@ -95,6 +95,9 @@ Hooks.once("init", () => {
      * cleared with them (hotspot and transform belong together). Only the GM writes,
      * to avoid write races. */
     onChange: async pack => {
+      /* An open hotspot editor holds working copies made for the previous art; a later
+       * Save would write them over the reset below. Close it (on every client). */
+      if (PACKS.includes(pack)) closeEditorForPackSwitch();
       if (PACKS.includes(pack) && isPrimaryGM()) {
         for (const c of CURSORS) await game.settings.set(MODULE_ID, c.key, packPath(pack, c.key));
         await game.settings.set(MODULE_ID, "hotspots", defaultHotspots());
@@ -548,8 +551,9 @@ let debugRaf = 0;
 let debugCaptured = false;
 
 /* True only while something actually holds pointer capture on <html> (the DSN case). */
-document.documentElement.addEventListener("gotpointercapture", () => { debugCaptured = true; });
-document.documentElement.addEventListener("lostpointercapture", () => { debugCaptured = false; });
+/* Capture events bubble (a window header or resize handle captures too): only <html> itself counts. */
+document.documentElement.addEventListener("gotpointercapture", e => { if (e.target === document.documentElement) debugCaptured = true; });
+document.documentElement.addEventListener("lostpointercapture", e => { if (e.target === document.documentElement) debugCaptured = false; });
 
 /* Sample every frame via elementFromPoint: catches cursor changes caused by hit-test
  * churn (pointer-events toggles, elements appearing under a stationary pointer) that
@@ -623,6 +627,13 @@ function onDebugMove(event) {
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
+function closeEditorForPackSwitch() {
+  const editor = foundry.applications.instances.get("ccas-hotspot-editor");
+  if (!editor?.rendered) return;
+  editor.close();
+  ui.notifications.info(game.i18n.localize("CCAS.Editor.PackChanged"));
+}
+
 /* Visual hotspot editor: click anywhere on a cursor image to place its active point. */
 class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
   static DEFAULT_OPTIONS = {
@@ -649,11 +660,13 @@ class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
   /* Working copies; persisted only on Save. */
   #hotspots;
   #transforms;
+  #pack; // pack the working copies were made for
   #stageToken = {};
   #previewToken = {};
 
   async _prepareContext(options) {
     const context = await super._prepareContext(options);
+    this.#pack ??= game.settings.get(MODULE_ID, "pack");
     this.#hotspots ??= Object.fromEntries(CURSORS.map(c => [c.key, getHotspot(c.key)]));
     this.#transforms ??= Object.fromEntries(CURSORS.map(c => [c.key, getTransform(c.key)]));
     context.cursors = CURSORS.map(c => {
@@ -807,6 +820,11 @@ class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   static async #onSave() {
+    const pack = game.settings.get(MODULE_ID, "pack"); // a switch to a bundled pack reset hotspots/transforms: never write the old copies over it
+    if (pack !== this.#pack && PACKS.includes(pack)) {
+      ui.notifications.info(game.i18n.localize("CCAS.Editor.PackChanged"));
+      return this.close();
+    }
     await game.settings.set(MODULE_ID, "hotspots", this.#hotspots);
     await game.settings.set(MODULE_ID, "transforms", this.#transforms);
     this.close();

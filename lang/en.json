@@ -21,6 +21,7 @@
   "CCAS.Editor.NoImage": "No image configured",
   "CCAS.Editor.Reset": "Reset",
   "CCAS.Editor.Save": "Save",
+  "CCAS.Editor.PackChanged": "The cursor pack changed, so the hotspot editor was closed without saving. Open it again to edit the new pack.",
   "CCAS.Cursor.default": "Default",
   "CCAS.Cursor.pointer": "Pointer",
   "CCAS.Cursor.grab": "Grab",

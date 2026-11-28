@@ -21,6 +21,7 @@
   "CCAS.Editor.NoImage": "Brak skonfigurowanego obrazka",
   "CCAS.Editor.Reset": "Resetuj",
   "CCAS.Editor.Save": "Zapisz",
+  "CCAS.Editor.PackChanged": "Zmieniono paczkę kursorów, więc edytor punktów aktywnych zamknięto bez zapisu. Otwórz go ponownie, aby edytować nową paczkę.",
   "CCAS.Cursor.default": "Domyślny",
   "CCAS.Cursor.pointer": "Wskazujący",
   "CCAS.Cursor.grab": "Chwytający",
