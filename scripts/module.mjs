@@ -91,11 +91,14 @@ Hooks.once("init", () => {
       }
     }),
     /* Selecting a bundled pack copies its paths into the path settings and resets
-     * hotspots to the pack defaults. Only the GM writes, to avoid write races. */
+     * hotspots to the pack defaults; rotations/flips made for the previous art are
+     * cleared with them (hotspot and transform belong together). Only the GM writes,
+     * to avoid write races. */
     onChange: async pack => {
       if (PACKS.includes(pack) && isPrimaryGM()) {
         for (const c of CURSORS) await game.settings.set(MODULE_ID, c.key, packPath(pack, c.key));
         await game.settings.set(MODULE_ID, "hotspots", defaultHotspots());
+        await game.settings.set(MODULE_ID, "transforms", {});
       }
       onChange();
     }
