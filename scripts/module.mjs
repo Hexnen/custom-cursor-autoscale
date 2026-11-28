@@ -18,7 +18,10 @@ const CURSORS = [
 
 /* Bundled packs (folders under cursors/). Selecting one acts as a preset: it fills the
  * path settings, which remain the single source of truth for what gets loaded. */
-const PACKS = ["knight-gpt", "knight-nano", "invincible", "invincible-brutal"];
+/* Only packs whose folder ships all four images belong here: a listed pack with no art would
+ * overwrite every path with missing files. "knight-nano" stays out until its images exist. */
+const PACKS = ["knight-gpt", "invincible", "invincible-brutal"];
+const DEFAULT_PACK = "knight-gpt";
 
 function packPath(pack, key) {
   const file = CURSORS.find(c => c.key === key)?.file ?? key;
@@ -82,7 +85,6 @@ Hooks.once("init", () => {
       initial: "knight-gpt",
       choices: {
         "knight-gpt": "CCAS.Pack.KnightGpt",
-        "knight-nano": "CCAS.Pack.KnightNano",
         invincible: "CCAS.Pack.Invincible",
         "invincible-brutal": "CCAS.Pack.InvincibleBrutal",
         custom: "CCAS.Pack.Custom"
@@ -155,7 +157,20 @@ Hooks.once("ready", async () => {
   /* Self-heal: a bundled pack is selected but some path settings are blank (e.g. saved
    * by an older version of this module) — fill them from the pack. */
   if (isPrimaryGM()) {
-    const pack = game.settings.get(MODULE_ID, "pack");
+    let pack = game.settings.get(MODULE_ID, "pack");
+    /* A pack that is no longer offered (e.g. the empty "knight-nano" saved by an older
+     * version): switch to the default pack; its onChange fills the paths. */
+    if (pack !== "custom" && !PACKS.includes(pack)) {
+      pack = DEFAULT_PACK;
+      await game.settings.set(MODULE_ID, "pack", pack);
+    }
+    /* A path left pointing into a bundled folder that is not a shipped pack gets the pack's image. */
+    for (const c of CURSORS) {
+      const m = String(game.settings.get(MODULE_ID, c.key) ?? "").match(new RegExp(`^${PACK_ROOT}/([^/]+)/`));
+      if (m && !PACKS.includes(m[1])) {
+        await game.settings.set(MODULE_ID, c.key, packPath(PACKS.includes(pack) ? pack : DEFAULT_PACK, c.key));
+      }
+    }
     if (PACKS.includes(pack)) {
       for (const c of CURSORS) {
         /* An optional cursor left blank means "reuse the base image" — don't refill it. */
