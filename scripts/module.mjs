@@ -39,6 +39,69 @@ function isPrimaryGM() {
   return active ? active.isSelf : game.user.isGM;
 }
 
+/* Pack writes (preset fill on a pack switch, self-heal at ready) are ONE operation run through
+ * one queue on this page: each op waits for the previous one, reads the settings fresh when it
+ * runs, and stops as soon as the selected pack is no longer the one it is filling. Without this
+ * a quick A -> B switch, or the ready self-heal racing the pack onChange it triggers, could
+ * interleave two sequences of path writes and leave paths from two different packs. */
+let packQueue = Promise.resolve();
+
+function queuePackOp(fn) {
+  const p = packQueue.then(fn, fn);
+  packQueue = p.catch(err => console.error(`${MODULE_ID} | pack update failed`, err));
+  return packQueue;
+}
+
+/* Write a setting only when it differs from the stored value (a repeated op is a no-op). */
+async function setIfDiffers(key, value) {
+  if (foundry.utils.objectsEqual({ v: game.settings.get(MODULE_ID, key) }, { v: value })) return;
+  await game.settings.set(MODULE_ID, key, value);
+}
+
+/* Fill the path settings from a bundled pack (and, on a real switch, reset hotspots and
+ * transforms). Aborts as soon as the selected pack is no longer `pack`. */
+async function fillFromPack(pack, { reset = false } = {}) {
+  const stillSelected = () => game.settings.get(MODULE_ID, "pack") === pack;
+  for (const c of CURSORS) {
+    if (!stillSelected()) return;
+    await setIfDiffers(c.key, packPath(pack, c.key));
+  }
+  if (!reset || !stillSelected()) return;
+  await setIfDiffers("hotspots", defaultHotspots());
+  if (!stillSelected()) return;
+  await setIfDiffers("transforms", {});
+}
+
+/* Self-heal at ready (primary GM). Runs as one queued op. */
+async function selfHealPaths() {
+  let pack = game.settings.get(MODULE_ID, "pack");
+  /* A pack that is no longer offered (e.g. the empty "knight-nano" saved by an older
+   * version): switch to the default pack; its onChange fills the paths (queued after us). */
+  if (pack !== "custom" && !PACKS.includes(pack)) {
+    pack = DEFAULT_PACK;
+    await game.settings.set(MODULE_ID, "pack", pack);
+  }
+  /* A path left pointing into a bundled folder that is not a shipped pack gets the pack's image. */
+  for (const c of CURSORS) {
+    const m = String(game.settings.get(MODULE_ID, c.key) ?? "").match(new RegExp(`^${PACK_ROOT}/([^/]+)/`));
+    if (m && !PACKS.includes(m[1])) {
+      const now = game.settings.get(MODULE_ID, "pack");
+      await game.settings.set(MODULE_ID, c.key, packPath(PACKS.includes(now) ? now : DEFAULT_PACK, c.key));
+    }
+  }
+  pack = game.settings.get(MODULE_ID, "pack");
+  if (PACKS.includes(pack)) {
+    for (const c of CURSORS) {
+      if (game.settings.get(MODULE_ID, "pack") !== pack) return;
+      /* An optional cursor left blank means "reuse the base image" — don't refill it. */
+      if (c.optional) continue;
+      if (!game.settings.get(MODULE_ID, c.key)) {
+        await game.settings.set(MODULE_ID, c.key, packPath(pack, c.key));
+      }
+    }
+  }
+}
+
 function resolveCursorPath(key) {
   return game.settings.get(MODULE_ID, key);
 }
@@ -98,11 +161,7 @@ Hooks.once("init", () => {
       /* An open hotspot editor holds working copies made for the previous art; a later
        * Save would write them over the reset below. Close it (on every client). */
       if (PACKS.includes(pack)) closeEditorForPackSwitch();
-      if (PACKS.includes(pack) && isPrimaryGM()) {
-        for (const c of CURSORS) await game.settings.set(MODULE_ID, c.key, packPath(pack, c.key));
-        await game.settings.set(MODULE_ID, "hotspots", defaultHotspots());
-        await game.settings.set(MODULE_ID, "transforms", {});
-      }
+      if (PACKS.includes(pack) && isPrimaryGM()) await queuePackOp(() => fillFromPack(pack, { reset: true }));
       onChange();
     }
   });
@@ -162,31 +221,7 @@ Hooks.once("init", () => {
 Hooks.once("ready", async () => {
   /* Self-heal: a bundled pack is selected but some path settings are blank (e.g. saved
    * by an older version of this module) — fill them from the pack. */
-  if (isPrimaryGM()) {
-    let pack = game.settings.get(MODULE_ID, "pack");
-    /* A pack that is no longer offered (e.g. the empty "knight-nano" saved by an older
-     * version): switch to the default pack; its onChange fills the paths. */
-    if (pack !== "custom" && !PACKS.includes(pack)) {
-      pack = DEFAULT_PACK;
-      await game.settings.set(MODULE_ID, "pack", pack);
-    }
-    /* A path left pointing into a bundled folder that is not a shipped pack gets the pack's image. */
-    for (const c of CURSORS) {
-      const m = String(game.settings.get(MODULE_ID, c.key) ?? "").match(new RegExp(`^${PACK_ROOT}/([^/]+)/`));
-      if (m && !PACKS.includes(m[1])) {
-        await game.settings.set(MODULE_ID, c.key, packPath(PACKS.includes(pack) ? pack : DEFAULT_PACK, c.key));
-      }
-    }
-    if (PACKS.includes(pack)) {
-      for (const c of CURSORS) {
-        /* An optional cursor left blank means "reuse the base image" — don't refill it. */
-        if (c.optional) continue;
-        if (!game.settings.get(MODULE_ID, c.key)) {
-          await game.settings.set(MODULE_ID, c.key, packPath(pack, c.key));
-        }
-      }
-    }
-  }
+  if (isPrimaryGM()) await queuePackOp(selfHealPaths);
 
   /* Foundry writes cursors as --cursor-* CSS variables in Game#configureCursors, wiping
    * them on every theme/UI change. Data URLs cannot go through CONFIG.cursors (they fail
