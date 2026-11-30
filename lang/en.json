@@ -2,7 +2,6 @@
   "CCAS.Settings.Pack.Name": "Cursor pack",
   "CCAS.Settings.Pack.Hint": "A bundled cursor pack, or Custom to use the image paths below.",
   "CCAS.Pack.KnightGpt": "Knight (gpt-image)",
-  "CCAS.Pack.KnightNano": "Knight (Nano Banana)",
   "CCAS.Pack.Custom": "Custom (use paths below)",
   "CCAS.Settings.MaxSize.Name": "Maximum cursor size (px)",
   "CCAS.Settings.MaxSize.Hint": "Images larger than this are automatically downscaled. On Chromium (browser and the Foundry app) the effective ceiling is 32 px: larger cursors are hidden near window edges (anti-spoofing) and above 128 physical px they are never rendered.",

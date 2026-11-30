@@ -2,7 +2,6 @@
   "CCAS.Settings.Pack.Name": "Zestaw kursorów",
   "CCAS.Settings.Pack.Hint": "Wbudowany zestaw kursorów albo Własny, aby użyć ścieżek poniżej.",
   "CCAS.Pack.KnightGpt": "Rycerski (gpt-image)",
-  "CCAS.Pack.KnightNano": "Rycerski (Nano Banana)",
   "CCAS.Pack.Custom": "Własny (ścieżki poniżej)",
   "CCAS.Settings.MaxSize.Name": "Maksymalny rozmiar kursora (px)",
   "CCAS.Settings.MaxSize.Hint": "Większe obrazki są automatycznie pomniejszane. W Chromium (przeglądarka i aplikacja Foundry) efektywny limit to 32 px: większe kursory są ukrywane przy krawędziach okna (mechanizm anty-spoofingowy), a powyżej 128 px fizycznych w ogóle nie są renderowane.",
