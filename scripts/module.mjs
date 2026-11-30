@@ -32,11 +32,21 @@ function defaultHotspots() {
   return Object.fromEntries(CURSORS.map(c => [c.key, { ...c.frac }]));
 }
 
+/* ---------------------------------------------------------------------------
+ * Single sync points (cleanup C6): the writer role (S2) and the settings read (S9) of
+ * dev-shared/sync-primitives.md live only here, so the later moinen-sync migration swaps
+ * these two functions instead of every call site. Semantics unchanged. */
+
 /* Exactly one client performs shared world-setting writes; with several GMs online every
  * GM would otherwise run the same writes (and re-trigger onChange) in parallel. */
 function isPrimaryGM() {
   const active = game.users.activeGM;
   return active ? active.isSelf : game.user.isGM;
+}
+
+/* Every read of this module's settings (throws before registration, like game.settings.get). */
+function getSetting(key) {
+  return game.settings.get(MODULE_ID, key);
 }
 
 /* Pack writes (preset fill on a pack switch, self-heal at ready) are ONE operation run through
@@ -54,14 +64,14 @@ function queuePackOp(fn) {
 
 /* Write a setting only when it differs from the stored value (a repeated op is a no-op). */
 async function setIfDiffers(key, value) {
-  if (foundry.utils.objectsEqual({ v: game.settings.get(MODULE_ID, key) }, { v: value })) return;
+  if (foundry.utils.objectsEqual({ v: getSetting(key) }, { v: value })) return;
   await game.settings.set(MODULE_ID, key, value);
 }
 
 /* Fill the path settings from a bundled pack (and, on a real switch, reset hotspots and
  * transforms). Aborts as soon as the selected pack is no longer `pack`. */
 async function fillFromPack(pack, { reset = false } = {}) {
-  const stillSelected = () => game.settings.get(MODULE_ID, "pack") === pack;
+  const stillSelected = () => getSetting("pack") === pack;
   for (const c of CURSORS) {
     if (!stillSelected()) return;
     await setIfDiffers(c.key, packPath(pack, c.key));
@@ -74,7 +84,7 @@ async function fillFromPack(pack, { reset = false } = {}) {
 
 /* Self-heal at ready (primary GM). Runs as one queued op. */
 async function selfHealPaths() {
-  let pack = game.settings.get(MODULE_ID, "pack");
+  let pack = getSetting("pack");
   /* A pack that is no longer offered (e.g. the empty "knight-nano" saved by an older
    * version): switch to the default pack; its onChange fills the paths (queued after us). */
   if (pack !== "custom" && !PACKS.includes(pack)) {
@@ -83,19 +93,19 @@ async function selfHealPaths() {
   }
   /* A path left pointing into a bundled folder that is not a shipped pack gets the pack's image. */
   for (const c of CURSORS) {
-    const m = String(game.settings.get(MODULE_ID, c.key) ?? "").match(new RegExp(`^${PACK_ROOT}/([^/]+)/`));
+    const m = String(getSetting(c.key) ?? "").match(new RegExp(`^${PACK_ROOT}/([^/]+)/`));
     if (m && !PACKS.includes(m[1])) {
-      const now = game.settings.get(MODULE_ID, "pack");
+      const now = getSetting("pack");
       await game.settings.set(MODULE_ID, c.key, packPath(PACKS.includes(now) ? now : DEFAULT_PACK, c.key));
     }
   }
-  pack = game.settings.get(MODULE_ID, "pack");
+  pack = getSetting("pack");
   if (PACKS.includes(pack)) {
     for (const c of CURSORS) {
-      if (game.settings.get(MODULE_ID, "pack") !== pack) return;
+      if (getSetting("pack") !== pack) return;
       /* An optional cursor left blank means "reuse the base image" — don't refill it. */
       if (c.optional) continue;
-      if (!game.settings.get(MODULE_ID, c.key)) {
+      if (!getSetting(c.key)) {
         await game.settings.set(MODULE_ID, c.key, packPath(pack, c.key));
       }
     }
@@ -103,11 +113,11 @@ async function selfHealPaths() {
 }
 
 function resolveCursorPath(key) {
-  return game.settings.get(MODULE_ID, key);
+  return getSetting(key);
 }
 
 function getHotspot(key) {
-  const stored = game.settings.get(MODULE_ID, "hotspots")?.[key];
+  const stored = getSetting("hotspots")?.[key];
   const fallback = CURSORS.find(c => c.key === key).frac;
   return {
     x: Math.clamp(stored?.x ?? fallback.x, 0, 1),
@@ -118,7 +128,7 @@ function getHotspot(key) {
 const IDENTITY_TF = { rot: 0, flipX: false, flipY: false };
 
 function getTransform(key) {
-  const stored = game.settings.get(MODULE_ID, "transforms")?.[key];
+  const stored = getSetting("transforms")?.[key];
   return { ...IDENTITY_TF, ...(stored ?? {}) };
 }
 
@@ -344,7 +354,7 @@ function effectiveMaxSize() {
   const isChromium = !!window.chrome;
   const dprLimit = Math.max(16, Math.floor(128 / (window.devicePixelRatio || 1)));
   const edgeSafe = isChromium ? 32 : dprLimit;
-  return Math.min(game.settings.get(MODULE_ID, "maxSize") || 32, edgeSafe, dprLimit);
+  return Math.min(getSetting("maxSize") || 32, edgeSafe, dprLimit);
 }
 
 function applyVars() {
@@ -701,7 +711,7 @@ class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async _prepareContext(options) {
     const context = await super._prepareContext(options);
-    this.#pack ??= game.settings.get(MODULE_ID, "pack");
+    this.#pack ??= getSetting("pack");
     this.#hotspots ??= Object.fromEntries(CURSORS.map(c => [c.key, getHotspot(c.key)]));
     this.#transforms ??= Object.fromEntries(CURSORS.map(c => [c.key, getTransform(c.key)]));
     context.cursors = CURSORS.map(c => {
@@ -855,7 +865,7 @@ class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   static async #onSave() {
-    const pack = game.settings.get(MODULE_ID, "pack"); // a switch to a bundled pack reset hotspots/transforms: never write the old copies over it
+    const pack = getSetting("pack"); // a switch to a bundled pack reset hotspots/transforms: never write the old copies over it
     if (pack !== this.#pack && PACKS.includes(pack)) {
       ui.notifications.info(game.i18n.localize("CCAS.Editor.PackChanged"));
       return this.close();
