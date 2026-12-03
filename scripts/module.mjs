@@ -380,17 +380,12 @@ function applyVars() {
 
 async function buildCursorValue(key, path, maxSize, frac, tf = IDENTITY_TF) {
   const src = routeOf(path);
-  let img = await loadImage(src);
+  const img = await loadImage(src);
   let url = src;
   let w = img.width;
   let h = img.height;
-  if (!isIdentity(tf)) {
-    img = transformImage(img, tf);
-    w = img.width;
-    h = img.height;
-    url = img.toDataURL("image/png");
-  }
-  if (Math.max(w, h) > maxSize) ({ url, w, h } = downscale(img, maxSize));
+  /* Rotated/mirrored or oversized art is redrawn and re-encoded; small untouched art is used as is. */
+  if (!isIdentity(tf) || Math.max(w, h) > maxSize) ({ url, w, h } = await renderCursorImage(img, tf, maxSize));
   const x = Math.round(frac.x * (w - 1));
   const y = Math.round(frac.y * (h - 1));
   const upKeyword = key === "grabDown" ? "grabbing" : key;
@@ -399,6 +394,12 @@ async function buildCursorValue(key, path, maxSize, frac, tf = IDENTITY_TF) {
     up: `url("${url}") ${x} ${y}, ${upKeyword}`,
     down: `url("${url}") ${x} ${y}, ${downKeyword}`
   };
+}
+
+/* The redrawn (rotated/mirrored, downscaled) cursor canvas. */
+function drawCursorCanvas(img, tf, maxSize) {
+  const cur = isIdentity(tf) ? img : transformImage(img, tf);
+  return Math.max(cur.width, cur.height) > maxSize ? downscale(cur, maxSize) : cur;
 }
 
 /* Rotate (any angle, canvas grows to the rotated bounding box) and mirror the image. */
@@ -429,7 +430,7 @@ function routeOf(path) {
 
 async function loadImage(src) {
   /* Cross-origin art must be loaded with CORS, or the canvas used for transforms and
-   * downscaling is tainted and toDataURL() throws. A host without CORS headers rejects
+   * downscaling is tainted and encoding it throws. A host without CORS headers rejects
    * that request, so retry plainly: a small untransformed image still works as a CSS
    * cursor (no canvas involved); otherwise the canvas step fails and is reported. */
   let crossOrigin = false;
@@ -469,8 +470,7 @@ function downscale(img, maxSize) {
     cw = cur.width;
     ch = cur.height;
   }
-  const canvas = drawTo(cur, tw, th);
-  return { url: canvas.toDataURL("image/png"), w: tw, h: th };
+  return drawTo(cur, tw, th);
 }
 
 function drawTo(source, width, height) {
@@ -482,6 +482,178 @@ function drawTo(source, width, height) {
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(source, 0, 0, width, height);
   return canvas;
+}
+
+/* ---------------------------------------------------------------------------
+ * PNG encoding off the main thread. In Chromium/Electron the canvases above are GPU-backed, and
+ * toDataURL() and toBlob() alike read the pixels back SYNCHRONOUSLY on the main thread; at world
+ * load that readback queues behind every shader link other modules have started (141-172 ms per
+ * cursor, dev-shared/stall-audit-2026-12-03.md). So the main thread only records the drawing
+ * (unchanged, so the pixels are the same on GPU and software canvases alike) and hands a snapshot
+ * (createImageBitmap, no readback) to a worker, which copies it 1:1, reads it back and encodes it.
+ * The worker encodes from getImageData() itself: OffscreenCanvas.convertToBlob() un-premultiplies
+ * with a different rounding than toDataURL() (off by one in a few semi-transparent pixels), while
+ * getImageData() matches it exactly. Results stay data: URLs (no object URLs to revoke; detached
+ * windows copy them as text). */
+
+/* RGBA pixels -> PNG blob: 8-bit RGBA, filter 0, zlib via CompressionStream, and the same chunk
+ * set Chromium writes (IHDR, IDAT, IEND). Runs in the worker (copied into ENCODER_SRC). */
+async function encodePNG(rgba, width, height) {
+  const row = width * 4;
+  const raw = new Uint8Array((row + 1) * height);
+  for (let y = 0; y < height; y++) raw.set(rgba.subarray(y * row, (y + 1) * row), y * (row + 1) + 1);
+  const zlib = new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate")));
+  const idat = new Uint8Array(await zlib.arrayBuffer());
+  const crc32 = bytes => {
+    let crc = -1;
+    for (const byte of bytes) {
+      let c = (crc ^ byte) & 0xff;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crc = (crc >>> 8) ^ c;
+    }
+    return (crc ^ -1) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const out = new Uint8Array(12 + data.length);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8);
+    view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+    return out;
+  };
+  const ihdr = new Uint8Array(13);
+  const view = new DataView(ihdr.buffer);
+  view.setUint32(0, width);
+  view.setUint32(4, height);
+  ihdr.set([8, 6, 0, 0, 0], 8); // 8-bit, RGBA, deflate, filter set 0, no interlace
+  const signature = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  return new Blob([signature, chunk("IHDR", ihdr), chunk("IDAT", idat), chunk("IEND", new Uint8Array())], { type: "image/png" });
+}
+
+const ENCODER_SRC = `"use strict";
+${encodePNG}
+onmessage = async ({ data: { id, bitmap } }) => {
+  try {
+    const { width, height } = bitmap;
+    const ctx = new OffscreenCanvas(width, height).getContext("2d");
+    ctx.drawImage(bitmap, 0, 0);
+    postMessage({ id, blob: await encodePNG(ctx.getImageData(0, 0, width, height).data, width, height) });
+  } catch (err) {
+    postMessage({ id, error: String(err?.message ?? err) });
+  } finally {
+    bitmap.close();
+  }
+};`;
+
+/* The worker starts on the first job and stops after this long without one. */
+const ENCODER_IDLE_MS = 15000;
+
+/* worker: the running worker or null; jobs: id -> resolve; broken: the worker cannot run here. */
+const encoder = { worker: null, jobs: new Map(), nextId: 0, idleTimer: 0, broken: false };
+
+/* Redraw (transform + downscale) and encode `img`; resolves { url: data URL, w, h }. */
+async function renderCursorImage(img, tf, maxSize) {
+  const canvas = drawCursorCanvas(img, tf, maxSize);
+  const blob = (await encodeOffThread(canvas)) ?? (await encodeHere(canvas));
+  return { url: await blobToDataURL(blob), w: canvas.width, h: canvas.height };
+}
+
+/* Resolves the PNG blob, or null when no worker is available (the caller then encodes here).
+ * A failed job rejects, as encoding on the main thread would. */
+async function encodeOffThread(canvas) {
+  if (!encoderSupported()) return null;
+  /* A tainted canvas (cross-origin art without CORS) fails either in the worker (getImageData) or,
+   * if it cannot even be snapshotted or sent, in encodeHere: rejected and reported, as before. */
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(canvas);
+  } catch {
+    return null;
+  }
+  const worker = encoderWorker();
+  if (!worker) {
+    bitmap.close();
+    return null;
+  }
+  clearTimeout(encoder.idleTimer);
+  const id = ++encoder.nextId;
+  const result = new Promise(resolve => encoder.jobs.set(id, resolve));
+  try {
+    worker.postMessage({ id, bitmap }, [bitmap]);
+  } catch {
+    encoder.jobs.delete(id);
+    bitmap.close();
+    return null;
+  }
+  const data = await result;
+  if (data?.error) throw new Error(data.error);
+  return data?.blob ?? null;
+}
+
+function encoderSupported() {
+  return !encoder.broken && typeof Worker === "function" && typeof createImageBitmap === "function"
+    && typeof OffscreenCanvas === "function" && typeof CompressionStream === "function";
+}
+
+function encoderWorker() {
+  if (encoder.worker) return encoder.worker;
+  /* The script URL is revoked once the worker has answered or failed (it has loaded by then). */
+  const url = URL.createObjectURL(new Blob([ENCODER_SRC], { type: "text/javascript" }));
+  let revoke = () => {
+    URL.revokeObjectURL(url);
+    revoke = () => {};
+  };
+  let worker;
+  try {
+    worker = new Worker(url);
+  } catch {
+    revoke();
+    encoder.broken = true;
+    return null;
+  }
+  worker.onmessage = ({ data }) => {
+    revoke();
+    const resolve = encoder.jobs.get(data.id);
+    encoder.jobs.delete(data.id);
+    resolve?.(data);
+    if (!encoder.jobs.size) encoder.idleTimer = setTimeout(stopEncoder, ENCODER_IDLE_MS);
+  };
+  /* The worker could not start or run (blocked by a content policy, no OffscreenCanvas 2D):
+   * pending and later jobs fall back to the main thread. */
+  worker.onerror = event => {
+    event.preventDefault?.();
+    revoke();
+    encoder.broken = true;
+    stopEncoder();
+  };
+  encoder.worker = worker;
+  return worker;
+}
+
+/* Terminate the worker; jobs still pending resolve null and fall back to the main thread. */
+function stopEncoder() {
+  clearTimeout(encoder.idleTimer);
+  encoder.worker?.terminate();
+  encoder.worker = null;
+  for (const resolve of encoder.jobs.values()) resolve(null);
+  encoder.jobs.clear();
+}
+
+/* Main-thread fallback (blocks on the GPU readback, like the pre-worker code did). */
+function encodeHere(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error("PNG encode failed"))), "image/png");
+  });
+}
+
+function blobToDataURL(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
 }
 
 /* ---------------------------------------------------------------------------
@@ -771,7 +943,9 @@ class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
     try {
       const img = await loadImage(routeOf(path));
       if (this.#stageToken[key] !== token) return;
-      imgEl.src = isIdentity(tf) ? img.src : transformImage(img, tf).toDataURL("image/png");
+      const src = isIdentity(tf) ? img.src : (await renderCursorImage(img, tf, Infinity)).url;
+      if (this.#stageToken[key] !== token) return;
+      imgEl.src = src;
       const label = panel.querySelector(".ccas-angle");
       if (label) label.textContent = this.#angleText(tf);
       const input = panel.querySelector(".ccas-rot");
@@ -875,3 +1049,6 @@ class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
     this.close();
   }
 }
+
+/* For dev/encoder.test.mjs only (Foundry ignores a module's exports). */
+export { drawCursorCanvas, renderCursorImage, encoder, stopEncoder, ENCODER_IDLE_MS };

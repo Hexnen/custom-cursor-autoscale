@@ -1,0 +1,12 @@
+<!doctype html><html><body>
+<script>
+// Minimal Foundry stubs so scripts/module.mjs can be imported outside Foundry (dev/encoder.test.mjs).
+globalThis.Hooks = { once() {}, on() {} };
+globalThis.foundry = { applications: { api: { ApplicationV2: class {}, HandlebarsApplicationMixin: (B) => B } }, utils: { getRoute: (p) => `/${p}` } };
+globalThis.urlCount = { created: 0, revoked: 0 };
+const { createObjectURL, revokeObjectURL } = URL;
+URL.createObjectURL = (o) => { urlCount.created++; return createObjectURL.call(URL, o); };
+URL.revokeObjectURL = (u) => { urlCount.revoked++; return revokeObjectURL.call(URL, u); };
+</script>
+<script type="module">import * as M from "/scripts/module.mjs"; window.M = M;</script>
+</body></html>
