@@ -851,6 +851,13 @@ function closeEditorForPackSwitch() {
   ui.notifications.info(game.i18n.localize("CCAS.Editor.PackChanged"));
 }
 
+/* Stored per-cursor object with the editor's entries for `keys` written over it (P5). */
+function mergeEdited(stored, working, keys) {
+  const out = { ...(stored ?? {}) };
+  for (const key of keys) if (working?.[key]) out[key] = { ...working[key] };
+  return out;
+}
+
 /* Visual hotspot editor: click anywhere on a cursor image to place its active point. */
 class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
   static DEFAULT_OPTIONS = {
@@ -878,6 +885,7 @@ class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
   #hotspots;
   #transforms;
   #pack; // pack the working copies were made for
+  #touched = new Set(); // cursors this editor changed: Save writes only these (P5, see mergeEdited)
   #stageToken = {};
   #previewToken = {};
 
@@ -921,6 +929,7 @@ class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
       panel.querySelector(".ccas-rot")?.addEventListener("change", event => {
         const tf = this.#transforms[panel.dataset.key];
         tf.rot = ((Math.round(Number(event.target.value) || 0) % 360) + 360) % 360;
+        this.#touched.add(panel.dataset.key);
         this.#updateStage(panel);
         this.#updatePreview(panel);
       });
@@ -970,6 +979,7 @@ class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
     };
     const panel = stage.closest(".ccas-panel");
     this.#hotspots[panel.dataset.key] = frac;
+    this.#touched.add(panel.dataset.key);
     this.#refreshPanel(panel, frac);
   }
 
@@ -1021,6 +1031,7 @@ class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
     const panel = target.closest(".ccas-panel");
     const key = panel.dataset.key;
     const tf = this.#transforms[key];
+    this.#touched.add(key);
     const op = target.dataset.op;
     if (op === "flipx") tf.flipX = !tf.flipX;
     else if (op === "flipy") tf.flipY = !tf.flipY;
@@ -1034,6 +1045,7 @@ class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
     const key = panel.dataset.key;
     this.#hotspots[key] = { ...CURSORS.find(c => c.key === key).frac };
     this.#transforms[key] = { ...IDENTITY_TF };
+    this.#touched.add(key);
     this.#refreshPanel(panel, this.#hotspots[key]);
     this.#updateStage(panel);
   }
@@ -1044,11 +1056,17 @@ class HotspotEditor extends HandlebarsApplicationMixin(ApplicationV2) {
       ui.notifications.info(game.i18n.localize("CCAS.Editor.PackChanged"));
       return this.close();
     }
-    await game.settings.set(MODULE_ID, "hotspots", this.#hotspots);
-    await game.settings.set(MODULE_ID, "transforms", this.#transforms);
+    /* Only the cursors edited here, onto the stored values read now: the working copies of the
+     * untouched cursors date from when the editor opened and would undo a newer save (another GM,
+     * or this GM's editor in a second tab). */
+    const keys = [...this.#touched];
+    if (keys.length) {
+      await game.settings.set(MODULE_ID, "hotspots", mergeEdited(getSetting("hotspots"), this.#hotspots, keys));
+      await game.settings.set(MODULE_ID, "transforms", mergeEdited(getSetting("transforms"), this.#transforms, keys));
+    }
     this.close();
   }
 }
 
 /* For dev/encoder.test.mjs only (Foundry ignores a module's exports). */
-export { drawCursorCanvas, renderCursorImage, encoder, stopEncoder, ENCODER_IDLE_MS };
+export { drawCursorCanvas, renderCursorImage, encoder, stopEncoder, ENCODER_IDLE_MS, mergeEdited, HotspotEditor };
