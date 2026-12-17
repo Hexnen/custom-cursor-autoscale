@@ -142,6 +142,36 @@ const built = {};
 /* True while the <html> cursor is armed with grab-down (pointerdown → pointerup). */
 let rootArmed = false;
 
+/* The settings sheet submits every field one by one, and the pack's onChange rewrites the path
+ * settings in between: path fields still showing the old pack wrote it back over the new one. So
+ * picking a pack puts its paths into those fields right away, and the sheet submits what will be
+ * stored. Going back undoes only the values put there (a path typed since then stays). */
+function syncPackPaths(root) {
+  const input = key => root.querySelector(`[name="${MODULE_ID}.${key}"]`);
+  const select = input("pack");
+  if (!select) return;
+  const rendered = select.value;
+  const previewed = new Map(); // key -> { before, put }
+  select.addEventListener("change", () => {
+    const pack = select.value;
+    for (const { key } of CURSORS) {
+      const field = input(key);
+      if (!field) continue;
+      const prior = previewed.get(key);
+      if (pack !== rendered && PACKS.includes(pack)) {
+        const before = prior && field.value === prior.put ? prior.before : field.value;
+        field.value = packPath(pack, key);
+        previewed.set(key, { before, put: field.value });
+      } else if (prior) {
+        if (field.value === prior.put) field.value = prior.before;
+        previewed.delete(key);
+      }
+    }
+  });
+}
+
+Hooks.on("renderSettingsConfig", (app, element) => syncPackPaths(element));
+
 /* ---------------------------------------------------------------------------
  * Settings */
 
