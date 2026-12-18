@@ -14,7 +14,7 @@ Math.clamp ??= (v, a, b) => Math.min(b, Math.max(a, v));
 class ApplicationV2 { async _prepareContext() { return {}; } close() { this.closed = true; } }
 globalThis.foundry = {
   applications: { api: { ApplicationV2, HandlebarsApplicationMixin: (C) => C }, instances: new Map() },
-  utils: { objectsEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b), getRoute: (p) => `/${p}` }
+  utils: { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b), objectsEqual: () => { throw new Error("deprecated in v14"); }, getRoute: (p) => `/${p}` }
 };
 globalThis.game = {
   settings: {

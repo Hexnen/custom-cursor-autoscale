@@ -18,7 +18,7 @@ class ApplicationV2 {}
 globalThis.foundry = {
   applications: { api: { ApplicationV2, HandlebarsApplicationMixin: (C) => C }, instances: new Map() },
   data: { fields: { StringField: Field, NumberField: Field, FilePathField: Field, ObjectField: Field } },
-  utils: { objectsEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b), debounce: () => noop, getRoute: (p) => p }
+  utils: { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b), objectsEqual: () => { throw new Error("deprecated in v14"); }, debounce: () => noop, getRoute: (p) => p }
 };
 
 // World settings as Foundry writes them: an unchanged value sends nothing; a change is applied (and

@@ -64,7 +64,8 @@ function queuePackOp(fn) {
 
 /* Write a setting only when it differs from the stored value (a repeated op is a no-op). */
 async function setIfDiffers(key, value) {
-  if (foundry.utils.objectsEqual({ v: getSetting(key) }, { v: value })) return;
+  const equals = foundry.utils.equals ?? foundry.utils.objectsEqual; // v14 renamed it; v13 has only the old name
+  if (equals({ v: getSetting(key) }, { v: value })) return;
   await game.settings.set(MODULE_ID, key, value);
 }
 
